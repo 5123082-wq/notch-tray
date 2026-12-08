@@ -163,6 +163,7 @@ final class ShelfView: DropSurface {
     let pathButton = ShelfToolbarButton()
     let filesButton = ShelfToolbarButton()
     let screenshotsButton = ShelfToolbarButton()
+    let guideButton = ShelfToolbarButton()
     let spinner = NSProgressIndicator()
     private let toolbarDivider = NSBox()
     private let content = FlippedView()
@@ -223,6 +224,11 @@ final class ShelfView: DropSurface {
         pathButton.setAccessibilityHelp("Открывает ввод пути в Finder или в окне открытия и сохранения файлов. Сочетание клавиш Command–Shift–G.")
         configure(filesButton, symbol: "tray", tooltip: "Файлы", action: #selector(showFiles))
         configure(screenshotsButton, symbol: "camera", tooltip: "Скриншоты", action: #selector(showScreenshots))
+        configure(guideButton, symbol: "keyboard", tooltip: "Памятка по клавишам macOS", action: #selector(showGuide))
+        guideButton.title = "Клавиши"
+        guideButton.font = .systemFont(ofSize: 11, weight: .medium)
+        guideButton.wantsLayer = true
+        guideButton.layer?.cornerRadius = 7
         for button in [filesButton, screenshotsButton] {
             button.setButtonType(.toggle)
             button.wantsLayer = true
@@ -380,9 +386,10 @@ final class ShelfView: DropSurface {
         link.add(to: .main, forMode: .common)
     }
     @objc private func animateSection(_ link: CADisplayLink) {
-        let elapsed = pagingFrameTime.map { link.timestamp - $0 } ?? 1.0 / 120.0
+        let elapsed = TrayMotion.frameStep(previousTimestamp: pagingFrameTime, timestamp: link.timestamp,
+                                           targetTimestamp: link.targetTimestamp, duration: link.duration)
         pagingFrameTime = link.timestamp
-        advanceSectionMotion(seconds: min(0.05, max(0, elapsed)))
+        advanceSectionMotion(seconds: elapsed)
     }
     func advanceSectionMotion(seconds: Double) {
         if reducedSectionMotion { paging.finish() }
@@ -477,6 +484,10 @@ final class ShelfView: DropSurface {
         subtitle.textColor = controller.hasError ? .systemOrange : .secondaryLabelColor
         pathButton.isEnabled = !controller.choosingFiles && !controller.isDraggingOut && !controller.incomingDrag
         let canSwitch = controller.canSwitchSections
+        guideButton.isHidden = !controller.guideSettings.showsButton
+        guideButton.isEnabled = canSwitch
+        guideButton.contentTintColor = controller.guidePopover.isShown ? accent : .secondaryLabelColor
+        guideButton.layer?.backgroundColor = controller.guidePopover.isShown ? NSColor.white.withAlphaComponent(0.10).cgColor : nil
         updateSelectionFocus()
         if !controller.isExpanded || !canSwitch {
             resetSectionInput()
@@ -584,13 +595,18 @@ final class ShelfView: DropSurface {
         pathButton.frame = NSRect(x: 20, y: toolbarY, width: compact ? 28 : 76, height: 28)
         filesButton.frame = NSRect(x: compact ? 62 : 110, y: toolbarY, width: 34, height: 28)
         screenshotsButton.frame = NSRect(x: compact ? 102 : 150, y: toolbarY, width: compact ? 52 : 60, height: 28)
+        let guideX = screenshotsButton.frame.maxX + 4
+        let guideWidth: CGFloat = width < 360 ? 26 : 78
+        guideButton.imagePosition = width < 360 ? .imageOnly : .imageLeading
+        guideButton.frame = NSRect(x: guideX, y: toolbarY, width: guideWidth, height: 28)
         toolbarDivider.frame = NSRect(x: width - 94, y: toolbarY + 6, width: 1, height: 16)
         addButton.frame = NSRect(x: width - 83, y: toolbarY, width: 28, height: 28)
         menuButton.frame = NSRect(x: width - 49, y: toolbarY, width: 28, height: 28)
-        let statusX: CGFloat = compact ? 184 : 242
+        let spinnerX: CGFloat = guideButton.isHidden ? (compact ? 164 : 222) : guideButton.frame.maxX + 6
+        let statusX = spinnerX + 20
         let statusTrailing: CGFloat = addButton.isHidden ? 60 : 106
         subtitle.frame = NSRect(x: statusX, y: toolbarY + 6, width: max(0, width - statusX - statusTrailing), height: 16)
-        spinner.frame = NSRect(x: compact ? 164 : 222, y: toolbarY + 6, width: 14, height: 14)
+        spinner.frame = NSRect(x: spinnerX, y: toolbarY + 6, width: 14, height: 14)
         pageViewport.frame = NSRect(x: 0, y: top, width: width, height: toolbarY - top - 8)
         renderSectionPosition()
         for page in pages.values { page.layoutSubtreeIfNeeded() }
@@ -635,6 +651,7 @@ final class ShelfView: DropSurface {
     @objc private func goToFolder() { controller?.goToFolder() }
     @objc private func showFiles() { controller?.switchSection(.files) }
     @objc private func showScreenshots() { controller?.switchSection(.screenshots) }
+    @objc private func showGuide() { controller?.toggleGuide() }
     deinit {
         if let scrollEventMonitor { NSEvent.removeMonitor(scrollEventMonitor) }
         pagingDisplayLink?.invalidate()

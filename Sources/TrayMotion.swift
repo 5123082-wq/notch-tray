@@ -27,4 +27,22 @@ struct TrayMotion {
     }
     static func contentOpacity(at value: Double) -> Double { smoothstep((value - 0.18) / 0.66) }
     static func surfaceOpacity(at value: Double) -> Double { smoothstep(value / 0.12) }
+
+    static func frameStep(previousTimestamp: TimeInterval?, timestamp: TimeInterval,
+                          targetTimestamp: TimeInterval, duration: TimeInterval = 0) -> Double {
+        let maxStep = 0.05
+        if let previousTimestamp {
+            let elapsed = timestamp - previousTimestamp
+            guard elapsed.isFinite, elapsed > 0 else { return 0 }
+            return min(maxStep, elapsed)
+        }
+        let targetInterval = targetTimestamp - timestamp
+        if targetInterval.isFinite, targetInterval > 0 {
+            return min(maxStep, targetInterval)
+        }
+        if duration.isFinite, duration > 0 {
+            return min(maxStep, duration)
+        }
+        return 1.0 / 60.0
+    }
 }

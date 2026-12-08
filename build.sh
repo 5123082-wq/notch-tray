@@ -22,5 +22,6 @@ done
 cp -R "$PROJECT_DIR/Licenses" "$OUTPUT_APP/Contents/Resources/"
 if [ -f "$PROJECT_DIR/AppIcon.icns" ]; then cp "$PROJECT_DIR/AppIcon.icns" "$OUTPUT_APP/Contents/Resources/"; fi
 codesign --force --sign "$SIGNING_IDENTITY" "$OUTPUT_APP"
+touch "$OUTPUT_APP"
 codesign --verify --deep --strict "$OUTPUT_APP"
 echo "$OUTPUT_APP"

@@ -86,7 +86,7 @@ xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
   -framework AppKit -framework QuartzCore -framework QuickLookThumbnailing \
   "${APP_SOURCES[@]}" "$PROJECT_DIR/Tests/FileTileTests.swift" -o "$BUILD_DIR/file-tile-tests"
 "$BUILD_DIR/file-tile-tests" "$BUILD_DIR/tests"
-for TEST in ScreenshotController ScreenshotView ShelfSwipeIntegration ImageEditing Cleanup; do
+for TEST in ScreenshotController ScreenshotView ShelfSwipeIntegration ImageEditing Cleanup ShortcutGuide; do
   xcrun swiftc -swift-version 5 -module-cache-path "$BUILD_DIR/module-cache" \
     -framework AppKit -framework QuartzCore -framework QuickLookThumbnailing -framework ImageIO -framework CoreServices \
     "${APP_SOURCES[@]}" "$PROJECT_DIR/Tests/${TEST}Tests.swift" -o "$BUILD_DIR/${TEST}-tests"

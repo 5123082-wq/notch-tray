@@ -33,6 +33,8 @@ final class TrayController: NSObject {
     private var promiseRemaining: [UUID: Int] = [:]
     private var userScreenID: UInt32?
     private let screenshotSettingsStore: ScreenshotSettingsStore
+    private(set) var guideSettings: ShortcutGuideSettings
+    let guidePopover = NSPopover()
     private var screenshotMonitor: ScreenshotMonitor?
     private var screenshotMonitorStatus: ScreenshotMonitorStatus?
     private var sectionSelections: [ShelfSection: Set<UUID>] = [:]
@@ -94,6 +96,7 @@ final class TrayController: NSObject {
     init(root: URL, monitorScreenshots: Bool = false, cleanupInterval: TimeInterval = 60) throws {
         storage = try TrayStorage(root: root)
         screenshotSettingsStore = try ScreenshotSettingsStore(root: root)
+        guideSettings = try ShortcutGuideSettings.load(from: root)
         entries = storage.items
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else {
             throw NSError(domain: "NotchTray", code: 1, userInfo: [NSLocalizedDescriptionKey: "Не найден экран."])
@@ -122,6 +125,13 @@ final class TrayController: NSObject {
         }
         dragObserver.onMouseDown = { [weak self] point in
             guard let self else { return }
+            if self.guidePopover.isShown {
+                if let window = self.guidePopover.contentViewController?.view.window,
+                   window.frame.contains(point) || window.attachedSheet?.frame.contains(point) == true { return }
+                let button = self.view.guideButton
+                let anchor = self.panel.convertToScreen(button.convert(button.bounds, to: nil))
+                if !anchor.contains(point) { self.closeGuide() }
+            }
             self.view.updateHover(at: point)
             if self.geometry.trigger.contains(point), !self.panel.isPreviewing { self.showPinned() }
             else if self.isPinned, !self.panel.isPreviewing, !self.geometry.frame(open: true).contains(point), !self.choosingFiles { self.collapse() }
@@ -190,6 +200,7 @@ final class TrayController: NSObject {
     func url(for entry: TrayEntry) -> URL { storage.url(for: entry) }
     func switchSection(_ section: ShelfSection) {
         guard section != activeSection, canSwitchSections else { return }
+        closeGuide()
         panel.closePreview()
         sectionSelections[activeSection] = selection
         sectionAnchors[activeSection] = anchor
@@ -231,6 +242,7 @@ final class TrayController: NSObject {
         closeWork = nil
         isPinned = false
         isExpanded = false
+        closeGuide()
         panel.closePreview()
         view.updateState()
         resize(animated: true)
@@ -255,9 +267,10 @@ final class TrayController: NSObject {
         link.add(to: .main, forMode: .common)
     }
     @objc private func animateFrame(_ link: CADisplayLink) {
-        let elapsed = lastFrameTime.map { link.timestamp - $0 } ?? (1.0 / 120.0)
+        let elapsed = TrayMotion.frameStep(previousTimestamp: lastFrameTime, timestamp: link.timestamp,
+                                           targetTimestamp: link.targetTimestamp, duration: link.duration)
         lastFrameTime = link.timestamp
-        motion.advance(seconds: min(0.05, max(0, elapsed)))
+        motion.advance(seconds: elapsed)
         view.present(expansion: motion.value)
         if motion.settled { motion.finish(); finishMotion() }
     }
@@ -279,7 +292,7 @@ final class TrayController: NSObject {
         }
     }
     func scheduleCollapse(delay: Double = 0.3) {
-        guard isExpanded, closeWork == nil else { return }
+        guard isExpanded, closeWork == nil, !guidePopover.isShown else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.closeWork = nil
@@ -295,6 +308,7 @@ final class TrayController: NSObject {
     }
     func armExternalDrag() {
         guard imageEditors.isEmpty else { return }
+        closeGuide()
         dragReleaseWork?.cancel()
         dragReleaseWork = nil
         externalDragActive = true
@@ -680,10 +694,64 @@ final class TrayController: NSObject {
         add(activeSection == .screenshots ? "Очистить скриншоты" : "Очистить файлы", to: menu, action: #selector(clearShelf), enabled: !visibleEntries.isEmpty && !isDraggingOut)
         menu.addItem(.separator())
         menu.addItem(screenshotSettingsMenuItem())
+        menu.addItem(guideMenuItem())
         menu.addItem(.separator())
         add("Свернуть", to: menu, action: #selector(collapseFromMenu))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
     }
+    func guideMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Показывать памятку по клавишам на полке",
+                              action: #selector(toggleGuideButton), keyEquivalent: "")
+        item.target = self
+        item.state = guideSettings.showsButton ? .on : .off
+        return item
+    }
+
+    @objc private func toggleGuideButton() {
+        var updated = guideSettings
+        updated.showsButton.toggle()
+        do {
+            try updated.save(to: storage.root)
+            guideSettings = updated
+            if !updated.showsButton { closeGuide() }
+            view.updateState()
+            makeMenu()
+        } catch { report("Не удалось сохранить настройки памятки: \(error.localizedDescription)") }
+    }
+
+    func toggleGuide() {
+        if guidePopover.isShown { closeGuide(); return }
+        guard isExpanded, guideSettings.showsButton, canSwitchSections else { return }
+        panel.closePreview()
+        closeWork?.cancel()
+        closeWork = nil
+        let available = geometry.previewFrame.size
+        let content = ShortcutGuideViewController(settings: guideSettings, sizeLimit: available, popover: guidePopover,
+            save: { [unowned self] updated in
+                try updated.save(to: storage.root)
+                guideSettings = updated
+            }, dismiss: { [weak self] in self?.closeGuide() })
+        guidePopover.contentViewController = content
+        content.loadViewIfNeeded()
+        guidePopover.contentSize = content.preferredContentSize
+        guidePopover.appearance = panel.appearance
+        guidePopover.behavior = .applicationDefined
+        guidePopover.animates = false
+        let button = view.guideButton
+        let anchor = view.convert(button.bounds, from: button)
+        guidePopover.show(relativeTo: NSRect(x: anchor.minX, y: view.bounds.maxY - 1, width: anchor.width, height: 1),
+                          of: view, preferredEdge: .maxY)
+        content.view.window?.makeKey()
+        view.updateState()
+    }
+
+    func closeGuide() {
+        guard guidePopover.isShown else { return }
+        guidePopover.close()
+        view.updateState()
+        scheduleCollapse()
+    }
+
     func screenshotSettingsMenuItem() -> NSMenuItem {
         let menu = NSMenu()
         add("Автоматически добавлять новые скриншоты", to: menu, action: #selector(toggleScreenshotImport))
@@ -803,6 +871,7 @@ final class TrayController: NSObject {
         add("Открыть / свернуть полку", to: menu, action: #selector(toggle))
         add("Добавить файлы…", to: menu, action: #selector(chooseFiles))
         menu.addItem(screenshotSettingsMenuItem())
+        menu.addItem(guideMenuItem())
         let screens = NSMenu()
         for screen in NSScreen.screens {
             let item = NSMenuItem(title: screen.localizedName, action: #selector(selectScreen(_:)), keyEquivalent: "")
@@ -849,6 +918,7 @@ final class TrayController: NSObject {
     private func updateScreen() {
         guard let screen = NSScreen.screens.first(where: { screenID($0) == userScreenID }) ??
                 NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
+        closeGuide()
         geometry = NotchGeometry(screen: screen)
         panel.updatePreviewLayout(in: geometry.previewFrame)
         resize(animated: false)
